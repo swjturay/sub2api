@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -128,6 +129,32 @@ func TestCodexDirectImagesStreamDeliversPlainJSON(t *testing.T) {
 	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
 	require.Contains(t, rec.Body.String(), "event: image_generation.completed")
 	require.Contains(t, rec.Body.String(), `"b64_json":"aGVsbG8="`)
+}
+
+// The live endpoint pretty-prints its JSON; the usage copied into the
+// completed event must not split the SSE data line.
+func TestCodexDirectImagesStreamKeepsPrettyPrintedUsageOnOneLine(t *testing.T) {
+	c, rec := newOpenAIImagesTestContext(t, nil)
+	resp := openAIImagesJSONResponse()
+	resp.Body = io.NopCloser(strings.NewReader("{\n  \"created\": 1710000000,\n  \"data\": [\n    {\n      \"b64_json\": \"aGVsbG8=\"\n    }\n  ],\n  \"usage\": {\n    \"input_tokens\": 10,\n    \"output_tokens\": 20\n  }\n}\n"))
+	defer resp.Body.Close()
+	svc := newOpenAIImagesTestService(nil)
+	// Exercise direct response handling independently of the deployment's route setting.
+	_, count, _, _, err := svc.handleOpenAIImagesStreamingResponse(resp, c, time.Now(), &OpenAIImagesRequest{ResponseFormat: "b64_json"})
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+
+	out := strings.TrimRight(rec.Body.String(), "\n")
+	var data string
+	for _, line := range strings.Split(out, "\n") {
+		require.True(t, line == "" || strings.HasPrefix(line, "event: ") || strings.HasPrefix(line, "data: "), "SSE line split mid-payload: %q", line)
+		if strings.HasPrefix(line, "data: ") {
+			data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	require.True(t, gjson.Valid(data), "data line is not complete JSON: %q", data)
+	require.Equal(t, "aGVsbG8=", gjson.Get(data, "b64_json").String())
+	require.Equal(t, int64(20), gjson.Get(data, "usage.output_tokens").Int())
 }
 
 func TestCodexDirectImagesMultipleOutputs(t *testing.T) {

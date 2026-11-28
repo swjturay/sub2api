@@ -12,18 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// headerValuesFold 忽略 casing 收集同名头：覆写按 wire casing 直接写 map，
-// 未知头名原样保持小写（resolveWireCasing），http.Header.Get 按 canonical key 查会漏掉。
-func headerValuesFold(h http.Header, name string) []string {
-	var out []string
-	for key, values := range h {
-		if strings.EqualFold(key, name) {
-			out = append(out, values...)
-		}
-	}
-	return out
-}
-
 // 账号级请求头覆写不得伪造 content-encoding：双开的体是网关压出来的 zstd，
 // 静态覆写必然与实际字节不符。OpenAI 平台只有 api_key 账号能开覆写，用它构造。
 func TestHeaderOverrideCannotForgeContentEncoding(t *testing.T) {
@@ -43,7 +31,7 @@ func TestHeaderOverrideCannotForgeContentEncoding(t *testing.T) {
 	headers := http.Header{}
 	headers.Set("Content-Encoding", "zstd")
 
-	account.ApplyHeaderOverrides(headers)
+	account.ApplyHeaderOverrides(context.Background(), headers)
 
 	require.Equal(t, []string{"zstd"}, headerValuesFold(headers, "content-encoding"),
 		"覆写不得改写实际体编码，也不得追加第二个同名头")

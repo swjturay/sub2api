@@ -1,5 +1,31 @@
 # Development Journal
 
+## Upstream v0.2.26 integration (2026-11-28)
+
+Merge the official v0.2.26 tag (9494105c7) into cce-deploy. Its previous
+v0.2.23 import recorded the upstream changes as a single-parent commit, so use
+the official v0.2.23 tree (5af9afb58) as the three-way content baseline. Set
+the runtime VERSION to 0.2.26 because the new upstream tag still contains
+0.2.25 in that file.
+
+Keep the Insights call lifecycle ahead of request-body limit checks and apply
+the upstream route-specific limits and conflicting-field check within that
+chain. Preserve CPR raw relay responses, quota refresh, and model previews.
+Keep request-scoped header variables out of the shared Codex model manifest
+cache and include reported identity in the existing WebSocket pool key.
+Preserve the Insights UI and CCE/CodeArts release tooling. This merge does not
+change the database migrations.
+
+The OAuth tool-search regression checks the existing `python_tool` alias for
+both declarations and replay. The new image SSE regression exercises the
+direct response handler while the deployed image route continues to use
+Responses.
+
+Validation: the core frontend passed 3,326 tests and Insights passed 127 tests.
+Both frontends passed type checking, lint, and production builds. All 26 CCE and
+CodeArts helper tests passed, as did `make test-unit` and an embedded Linux/amd64
+backend build.
+
 ## CodeArts v0.2.21 preparation packaging fixes (2026-11-12)
 
 Predeployment review found that the CodeArts source preparation omitted the

@@ -69,7 +69,7 @@ func TestGatewayRoutesGroupModelAllowlistMountedOnEveryGatewayRoute(t *testing.T
 	source := string(routeSource)
 
 	// rootRoute helper：apiKeyAuth 之后、compositeTarget 之前。
-	rootHelper := regexp.MustCompile(regexp.QuoteMeta(`r.Handle(method, path, clientRequestID, handler.InsightsCallMiddleware(), limit, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, compositeTarget, requireGroupAnthropic, routeHandler)`))
+	rootHelper := regexp.MustCompile(regexp.QuoteMeta(`r.Handle(method, path, clientRequestID, handler.InsightsCallMiddleware(), limit, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, routeHandler)`))
 	require.Regexp(t, rootHelper, source,
 		"root alias helper must place the allowlist between apiKeyAuth and compositeTarget")
 
@@ -94,7 +94,7 @@ func TestGatewayRoutesGroupModelAllowlistMountedOnEveryGatewayRoute(t *testing.T
 	}
 
 	// codexDirect 链是一条 Use 调用，直接断言顺序。
-	codexDirect := regexp.MustCompile(regexp.QuoteMeta(`codexDirect.Use(clientRequestID, handler.InsightsCallMiddleware(), bodyLimit, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, compositeTarget, requireGroupAnthropic)`))
+	codexDirect := regexp.MustCompile(regexp.QuoteMeta(`codexDirect.Use(clientRequestID, handler.InsightsCallMiddleware(), groupBodyLimit, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)`))
 	require.Regexp(t, codexDirect, source, "codexDirect chain must mount the allowlist after auth and before compositeTarget")
 
 	// 所有带 apiKeyAuth 的根路径路由必须收敛到 rootRoute，避免漏挂。
@@ -108,16 +108,20 @@ func TestGatewayRoutesInsightsCollectorPrecedesBodyLimitAfterClientRequestID(t *
 	require.NoError(t, err)
 	source := string(routeSource)
 
-	for _, chain := range []string{"gateway", "gemini", "antigravityV1", "antigravityV1Beta"} {
+	for _, entry := range []struct{ chain, limit string }{
+		{"gateway", "groupBodyLimit"}, {"gemini", "bodyLimit"},
+		{"antigravityV1", "bodyLimit"}, {"antigravityV1Beta", "bodyLimit"},
+	} {
+		chain := entry.chain
 		pattern := regexp.MustCompile(
 			regexp.QuoteMeta(chain+".Use(clientRequestID)") +
 				`[\s\S]{0,120}?` + regexp.QuoteMeta(chain+".Use(handler.InsightsCallMiddleware())") +
-				`[\s\S]{0,120}?` + regexp.QuoteMeta(chain+".Use(bodyLimit)"))
+				`[\s\S]{0,120}?` + regexp.QuoteMeta(chain+".Use("+entry.limit+")"))
 		require.Regexp(t, pattern, source, "%s must assign the client request id, then collect, then enforce the body limit", chain)
 	}
 
 	require.Contains(t, source, `r.Handle(method, path, clientRequestID, handler.InsightsCallMiddleware(), limit,`)
-	require.Contains(t, source, `codexDirect.Use(clientRequestID, handler.InsightsCallMiddleware(), bodyLimit,`)
+	require.Contains(t, source, `codexDirect.Use(clientRequestID, handler.InsightsCallMiddleware(), groupBodyLimit,`)
 }
 
 // TestGatewayRoutesGroupModelAllowlistBlocksCompositeModelBeforeRewrite asserts
