@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "release.py"
@@ -53,6 +54,57 @@ def deployment(name: str, container: str) -> dict:
 
 
 class ReleasePatchTest(unittest.TestCase):
+    def test_public_checks_use_current_production_origin(self):
+        index = b'<script src="/insights/assets/index-current.js"></script>'
+        with mock.patch.object(release, "probe", return_value=index) as probe:
+            result = release.public_checks()
+
+        self.assertEqual(result["checks"], 8)
+        self.assertEqual(result["asset"], "/insights/assets/index-current.js")
+        self.assertEqual(probe.call_args_list, [
+            mock.call("https://ai.2ray.wang/", 200),
+            mock.call("https://ai.2ray.wang/login", 200),
+            mock.call("https://ai.2ray.wang/insights/", 200),
+            mock.call("https://ai.2ray.wang/insights/models", 200),
+            mock.call("https://ai.2ray.wang/health", 200),
+            mock.call("https://ai.2ray.wang/api/v1/settings/public", 200),
+            mock.call("https://ai.2ray.wang/api/v1/insights/models?window=24h", 401),
+            mock.call("https://ai.2ray.wang/insights/assets/index-current.js", 200),
+        ])
+
+    def test_failed_public_baseline_stops_before_deployment_patch(self):
+        image = "registry.cn-shanghai.aliyuncs.com/rayless/sub2api@sha256:" + "4" * 64
+        source = "a" * 40
+        manifest = {
+            "schema_version": "2",
+            "source_ref": "cce-deploy",
+            "source_sha": source,
+            "version": "0.2.26",
+            "images": {
+                name: {"immutable_image": image, "source_sha": source}
+                for name in ("backend", "insights")
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            args = release.parser().parse_args([
+                "--manifest", str(path), "--audit-root", directory,
+            ])
+            with mock.patch.object(release, "Controller", autospec=True) as controller:
+                instance = controller.return_value
+                instance.get.side_effect = [
+                    deployment("sub2api", "sub2api"),
+                    deployment("sub2api-insights", "insights"),
+                ]
+                with mock.patch.object(
+                    release, "probe", side_effect=release.ReleaseError("public origin unavailable")
+                ):
+                    with self.assertRaisesRegex(release.ReleaseError, "public origin unavailable"):
+                        release.release(args)
+                instance.patch_deployment.assert_not_called()
+                instance.rollback.assert_not_called()
+
     def test_controller_uses_in_cluster_context_when_context_is_empty(self):
         controller = release.Controller("", "sub2api-prod", Path("/tmp/audit"))
 

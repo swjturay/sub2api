@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Deploy one immutable Sub2API CCE release from an ACR manifest.
 
-This tool intentionally runs on the operations host. GitHub builds images and
-produces the manifest, but never receives cluster or SSH credentials.
+This tool runs on the operations host. CodeArts builds images and archives the
+manifest without cluster or SSH credentials.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ IMAGE_RE = re.compile(
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 ANNOTATION_PREFIX = "sub2api.2ray.wang/"
+PUBLIC_ORIGIN = "https://ai.2ray.wang"
+BACKEND_PUBLIC_PATHS = ("/health", "/api/v1/settings/public")
 PRODUCTION_INSIGHTS_STATISTICS_START_DATE = "2026-06-01"
 
 
@@ -265,21 +267,22 @@ def probe(url: str, expected: int) -> bytes:
 
 def public_checks() -> dict:
     checks = {
-        "https://ai.2ray.wang/": 200,
-        "https://ai.2ray.wang/login": 200,
-        "https://ai.2ray.wang/insights/": 200,
-        "https://ai.2ray.wang/insights/models": 200,
-        "https://sub2api.2ray.wang/health": 200,
-        "https://sub2api.2ray.wang/api/v1/settings/public": 200,
-        "https://sub2api.2ray.wang/api/v1/insights/models?window=24h": 401,
+        "/": 200,
+        "/login": 200,
+        "/insights/": 200,
+        "/insights/models": 200,
+        **dict.fromkeys(BACKEND_PUBLIC_PATHS, 200),
+        "/api/v1/insights/models?window=24h": 401,
     }
-    bodies = {url: probe(url, expected) for url, expected in checks.items()}
-    index = bodies["https://ai.2ray.wang/insights/"]
+    bodies = {
+        path: probe(PUBLIC_ORIGIN + path, expected) for path, expected in checks.items()
+    }
+    index = bodies["/insights/"]
     match = re.search(rb'/insights/assets/index-[A-Za-z0-9._-]+\.js', index)
     if not match:
         raise ReleaseError("Insights index does not reference a versioned application asset")
     asset = match.group(0).decode("ascii")
-    probe("https://ai.2ray.wang" + asset, 200)
+    probe(PUBLIC_ORIGIN + asset, 200)
     return {
         "checks": len(checks) + 1,
         "index_sha256": hashlib.sha256(index).hexdigest(),
@@ -325,6 +328,7 @@ def release(args: argparse.Namespace) -> dict:
     )
     save_json(audit_dir / "backend-patch.json", backend_patch)
     save_json(audit_dir / "insights-patch.json", insights_patch)
+    save_json(audit_dir / "public-before.json", public_checks())
     if args.dry_run:
         return {"phase": "dry_run_complete", "audit_dir": str(audit_dir), "release_token": token}
 
@@ -337,8 +341,8 @@ def release(args: argparse.Namespace) -> dict:
         backend_state = controller.validate_deployment(
             args.backend_deployment, "sub2api", backend_image
         )
-        probe("https://sub2api.2ray.wang/health", 200)
-        probe("https://sub2api.2ray.wang/api/v1/settings/public", 200)
+        for path in BACKEND_PUBLIC_PATHS:
+            probe(PUBLIC_ORIGIN + path, 200)
 
         controller.patch_deployment(args.insights_deployment, insights_patch)
         insights_started = True

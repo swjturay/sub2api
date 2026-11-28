@@ -1,5 +1,15 @@
 # Development Journal
 
+## CCE production probes use the current public origin (2026-11-28)
+
+The cutover preflight for release 37 found that the packaged engine still probed
+the retired Sub2API hostname. Production serves the Backend and Insights paths
+on `ai.2ray.wang`. Use that origin for all public probes and run the existing
+checks before applying the Backend patch. Dry runs exercise the same checks.
+Keep the existing rollout order, observation window, and rollback behavior.
+The previous release bundle embeds its own engine and also needs a corrected
+engine when preparing an operations-host rollback artifact.
+
 ## Upstream v0.2.26 integration (2026-11-28)
 
 Merge the official v0.2.26 tag (9494105c7) into cce-deploy. Its previous
