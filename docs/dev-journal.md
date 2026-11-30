@@ -1,5 +1,14 @@
 # Development Journal
 
+## CPR Responses stream overload failover (2026-11-30)
+
+On the three Responses HTTP/SSE routes, detect known overload events in the
+native CPR relay before the first client-visible event. Use the existing
+scheduler for one backup CPR attempt. Exclude explicit continuation and
+compaction requests. Keep the existing session binding until the backup
+reports response.completed, then update it conditionally. CPR code and
+configuration stay as deployed.
+
 ## Selective KLNO improvements (2026-11-30)
 
 Save OpenAI image size tiers on CPR creation and when bulk editing CPR

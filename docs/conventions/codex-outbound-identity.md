@@ -109,10 +109,18 @@ resubmitting one captured result uses the same billing ID. Cyber alerts remain
 active, with a single authoritative captured result for settlement.
 
 Use the existing failover counts and KLNO raw-relay error classification.
-CPR does not inherit the direct OAuth 120-second retry window, deferred 429
-cooldown or extra account-switch cap. A structured account-quota error stops
-same-account retry, including pool mode. Specific model/key/queue/capacity codes
-are not account-quota evidence; do not classify free-form messages.
+For non-compaction CPR Responses HTTP/SSE without an explicit continuation ID,
+hold a bounded prefix of comments and empty-output lifecycle events. If a
+known overload error arrives before client-visible output, give the existing
+scheduler one attempt on another CPR account. Treat the canonical OpenAI
+overload message wrapped as server_error by CPR as this same signal. Commit
+other events immediately. Write session affinity only after the backup stream
+reports response.completed, and preserve a concurrent binding to a third
+account. CPR retains its existing same-account retry behavior. CPR does not
+inherit the direct OAuth 120-second retry window or deferred 429 cooldown.
+A structured account-quota error stops same-account retry, including pool mode.
+Specific model/key/queue/capacity codes are not account-quota evidence. Match
+quota failures using structured evidence.
 
 Observe CPR quota failures beside the received usage. Preserve valid reset
 evidence from the response or the same WS error frame. Without it, query the

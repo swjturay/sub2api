@@ -24,8 +24,8 @@ import (
 // 响应的状态码/头/正文按原样回给客户端。本次仅 CPR 账号走这里。
 //
 // 与透传路径的区别：不做头白名单、兼容改写、错误脱敏、重试、熔断和账号状态变更。
-// 只有上游「整体不可用」才换号（isOpenAIRawRelayUnavailable），换不了由 handler
-// 原样写回最后一次的上游响应（UpstreamFailoverError.RawRelayResponse）。
+// 上游整体不可用，或可安全重放的 Responses 流在输出前明确过载时，交由 handler
+// 决定是否换号。换不了则写回上游错误。
 
 // UsesOpenAIRawRelay 报告账号是否走原样中继。
 func (a *Account) UsesOpenAIRawRelay() bool {
@@ -104,11 +104,20 @@ func (s *OpenAIGatewayService) forwardOpenAIRawRelay(ctx context.Context, c *gin
 		return nil, s.handleOpenAIRawRelayErrorResponse(c, account, resp)
 	}
 
+	staged := openAICPRResponsesFailoverEnabled(ctx) && isEventStreamResponse(resp.Header)
+	if staged {
+		if err := s.stageOpenAIRawRelayPrelude(c, resp); err != nil {
+			result := s.openAIRawRelayResult(c, resp, openAIRawRelayOutcome{}, reqModel, sentModel, plainBody, startTime)
+			return result, err
+		}
+	}
 	if !c.Writer.Written() {
 		copyOpenAIRawRelayResponseHeaders(c.Writer.Header(), resp.Header)
 	}
 	// 记铸造者与形态观测；上游没带时顺手清掉上一次 failover 尝试残留的头。
-	s.relayOpenAICodexTurnState(c, account, resp.Header)
+	if !staged || !c.Writer.Written() {
+		s.relayOpenAICodexTurnState(c, account, resp.Header)
+	}
 
 	var relay openAIRawRelayOutcome
 	if isEventStreamResponse(resp.Header) {

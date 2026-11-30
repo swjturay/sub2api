@@ -655,6 +655,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		c.Request.Context(), c, sessionHashBody, reqModel,
 	))
 	requireCompact := legacyCompact
+	cprOverloadRetry := false
+	if reqStream && previousResponseID == "" && !legacyCompact && !nativeV2 && isBareOpenAIResponsesPath(c) {
+		c.Request = c.Request.WithContext(service.WithOpenAICPRResponsesFailover(c.Request.Context(), false))
+	}
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -694,13 +698,19 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if !openAIRequestAllowsFailoverReplay(c) {
 			return
 		}
+		attemptSessionHash := sessionHash
+		if cprOverloadRetry {
+			// Selection and slot admission normally write stickiness before the
+			// upstream call. Leave the original binding intact on this attempt.
+			attemptSessionHash = ""
+		}
 		// Select account supporting the requested model
 		reqLog.Debug("openai.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			c.Request.Context(),
 			apiKey.GroupID,
 			previousResponseID,
-			sessionHash,
+			attemptSessionHash,
 			forwardModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportAny,
@@ -747,6 +757,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return
 		}
+		if cprOverloadRetry && (selection == nil || selection.Account == nil || !selection.Account.IsCPR()) {
+			if selection != nil && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+			return
+		}
 		if selection == nil || selection.Account == nil {
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 			if !cls.ModelNotFound {
@@ -791,11 +808,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			)
 			continue
 		}
-		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
+		if !cprOverloadRetry {
+			attemptSessionHash = ensureOpenAIPoolModeSessionHash(attemptSessionHash, account)
+			sessionHash = attemptSessionHash
+		}
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, attemptSessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
@@ -944,7 +964,19 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if c.Writer.Written() {
 						streamStarted = true
 					}
-					if failoverErr.ShouldReportAccountScheduleFailure() {
+					if cprOverloadRetry {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
+					if failoverErr.Reason == service.OpenAICPRStreamOverloadReason {
+						if switchCount != 0 || maxAccountSwitches <= 0 {
+							h.handleFailoverExhausted(c, failoverErr, streamStarted)
+							return
+						}
+						cprOverloadRetry = true
+						c.Request = c.Request.WithContext(service.WithOpenAICPRResponsesFailover(c.Request.Context(), true))
+					}
+					if !cprOverloadRetry && failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
@@ -1037,6 +1069,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
+		}
+
+		if cprOverloadRetry && result != nil && result.UpstreamTerminalEvent == "response.completed" {
+			bindCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			err := h.gatewayService.BindOpenAICPRRecoveredSession(bindCtx, apiKey.GroupID, sessionHash, account.ID, failedAccountIDs)
+			cancel()
+			if err != nil {
+				reqLog.Warn("openai.cpr_recovered_session_bind_failed", zap.Error(err))
+			}
 		}
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
@@ -3740,6 +3781,10 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr == nil {
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
+		return
+	}
+	if failoverErr.Reason == service.OpenAICPRStreamOverloadReason {
+		service.WriteOpenAICPRStreamOverload(c, failoverErr.ResponseBody)
 		return
 	}
 	if failoverErr.RawRelayResponse {

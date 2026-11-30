@@ -219,3 +219,29 @@ func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context,
 	}
 	return err
 }
+
+// BindOpenAICPRRecoveredSession updates affinity after a backup completes. A
+// concurrent request can establish a different binding while the stream runs.
+func (s *OpenAIGatewayService) BindOpenAICPRRecoveredSession(ctx context.Context, groupID *int64, sessionHash string, accountID int64, failedAccounts map[int64]struct{}) error {
+	key := s.openAISessionCacheKey(sessionHash)
+	if key == "" || accountID <= 0 {
+		return nil
+	}
+	cache, ok := s.cache.(GatewayStickySessionCompareCache)
+	if !ok {
+		return nil
+	}
+	replaceable := make([]int64, 0, len(failedAccounts))
+	for id := range failedAccounts {
+		replaceable = append(replaceable, id)
+	}
+	ttl := s.openAIWSSessionStickyTTL()
+	bound, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), key, accountID, replaceable, ttl)
+	if err != nil || !bound || !s.openAISessionHashDualWriteOldEnabled() {
+		return err
+	}
+	if legacyKey := s.openAILegacySessionCacheKey(ctx, sessionHash); legacyKey != "" {
+		_, err = cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), legacyKey, accountID, replaceable, s.openAIStickyLegacyTTL(ttl))
+	}
+	return err
+}
