@@ -72,7 +72,15 @@ An admin refresh failure must expose a sanitized error, retain the last valid
 quota and its observation time, and leave missing windows unknown. Local usage
 statistics cannot create a zero-percent CPR quota. Proxy/plan observations do
 not make an unavailable quota fresh. Keep the refresh action available beside
-the error and any retained quota bars.
+the error and any retained quota bars. Retain the upstream age label as
+reported at read time, separately from the local successful read and latest
+query attempt. Persist only sanitized query error codes. Reject observations
+if their management binding or previous snapshot changed while querying.
+
+Explicit refresh and reset-credit operations use the bound CPR management
+account and full administrator access. Confirm consumption in the UI and
+reuse its UUID after an ambiguous result. CCE credential quarantine and
+cooldown continue to use their existing recovery rules.
 
 ## CPR Native Relay And Accounting
 
@@ -182,6 +190,18 @@ immediately. These fields are scheduler-neutral and cannot freshen quota data.
 The endpoint is configured routing information, not a measured public IP.
 Passive cross-account turn-state guards remain enabled; this intake adds no
 turn-state injection, pooling, hunter, or recovery probes.
+
+## OpenAI Response Diagnostics
+
+Record first-frame and first-answer latency independently of the existing
+first-token timer. Measure each upstream attempt or WebSocket turn. Use an
+observed non-reasoning delta for first answer and omit it when local tool
+mapping or upstream safety buffering obscures its timing. Store an explicitly
+reported reasoning-token count, including zero, as a diagnostic field.
+
+Post-first-frame TPS divides output tokens by the remaining request duration.
+Keep full-request TPS and its historical samples. The new metric requires
+an observed frame and a positive remaining duration.
 
 ## Frontend Checks
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { durationSeverity, firstTokenSeverity, formatUsageOutputRate } from '../latencyHealth'
+import { durationSeverity, firstTokenSeverity, formatUsageOutputRate, formatUsagePostFirstFrameRate } from '../latencyHealth'
 
 describe('latencyHealth', () => {
   it('classifies first-token latency at 10s/30s/60s boundaries', () => {
@@ -60,4 +60,12 @@ describe('formatUsageOutputRate', () => {
   ])('omits non-text or unknown request rates: %j', (fields) => {
     expect(formatUsageOutputRate({ ...row, ...fields })).toBe('—')
   })
+})
+
+it('keeps post-first-frame TPS separate from full-request throughput', () => {
+  const row = { output_tokens: 100, duration_ms: 2000, image_count: 0, image_output_tokens: 0 }
+  expect(formatUsageOutputRate(row)).toBe('50.0 tok/s')
+  expect(formatUsagePostFirstFrameRate({ ...row, first_frame_ms: 1000 })).toBe('100.0 tok/s')
+  expect(formatUsagePostFirstFrameRate(row)).toBe('—')
+  expect(formatUsagePostFirstFrameRate({ ...row, first_frame_ms: 2000 })).toBe('—')
 })

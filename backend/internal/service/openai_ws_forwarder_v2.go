@@ -447,6 +447,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			UpstreamModel:                 mappedModel,
 			UpstreamResponseModel:         responseModelObserver.Model(),
 			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
+			ResponseDiagnostics:           responseModelObserver.diagnostics,
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTier(reqBody)),
 			ReasoningEffort:               extractOpenAIReasoningEffort(reqBody, mappedModel, originalModel),
@@ -635,7 +636,7 @@ readLoop:
 		if eventType == "" {
 			continue
 		}
-		responseModelObserver.ObserveOpenAI(message, eventType)
+		responseModelObserver.observeOpenAIStream(message, eventType, startTime)
 		eventCount++
 		if firstEventType == "" {
 			firstEventType = eventType

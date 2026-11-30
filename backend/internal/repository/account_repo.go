@@ -69,6 +69,9 @@ var schedulerNeutralExtraKeys = map[string]struct{}{
 	service.CPROutboundProxyExtraKey:          {},
 	service.CPROutboundProxyStatusExtraKey:    {},
 	service.CPROutboundProxyUpdatedAtExtraKey: {},
+	service.CPRQuotaSourceAgeExtraKey:         {},
+	service.CPRQuotaQueryAttemptExtraKey:      {},
+	service.CPRQuotaQueryErrorExtraKey:        {},
 	"codex_usage_updated_at":                  {},
 	"codex_credits_snapshot":                  {},
 	"codex_referral_snapshot":                 {},
@@ -2882,8 +2885,18 @@ func (r *accountRepository) AutoPauseExpiredAccounts(ctx context.Context, now ti
 }
 
 func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates map[string]any) error {
+	return r.updateExtra(ctx, id, updates, nil)
+}
+
+// UpdateCPRQuotaSnapshot rejects a result for a changed binding or a quota snapshot
+// that another refresh replaced while this query was in flight.
+func (r *accountRepository) UpdateCPRQuotaSnapshot(ctx context.Context, account *service.Account, updates map[string]any) error {
+	return r.updateExtra(ctx, account.ID, updates, account)
+}
+
+func (r *accountRepository) updateExtra(ctx context.Context, id int64, updates map[string]any, cprSnapshot *service.Account) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.UpdateExtra(ctx, id, updates)
+		return scoped.updateExtra(ctx, id, updates, cprSnapshot)
 	}
 	updates = stripCodexFingerprintSeedFromExtraUpdate(updates)
 	if len(updates) == 0 {
@@ -2921,11 +2934,20 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 	}
-	result, err := client.ExecContext(
-		ctx,
-		"UPDATE accounts SET extra = "+extraExpression+", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
-		string(payload), id,
-	)
+	query := "UPDATE accounts SET extra = " + extraExpression + ", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL"
+	args := []any{string(payload), id}
+	if cprSnapshot != nil {
+		credentials, err := json.Marshal(cprSnapshot.Credentials)
+		if err != nil {
+			return err
+		}
+		query += ` AND platform = 'openai' AND type = 'cpr' AND credentials = $3::jsonb
+			AND NULLIF(extra->>'codex_usage_updated_at', '') IS NOT DISTINCT FROM NULLIF($4::text, '')
+			AND NULLIF(extra->>'cpr_quota_query_attempted_at', '') IS NOT DISTINCT FROM NULLIF($5::text, '')`
+		args = append(args, string(credentials), cprSnapshot.GetExtraString("codex_usage_updated_at"),
+			cprSnapshot.GetExtraString(service.CPRQuotaQueryAttemptExtraKey))
+	}
+	result, err := client.ExecContext(ctx, query, args...)
 
 	if err != nil {
 		return err

@@ -65,16 +65,19 @@ export interface OpsDashboardOverview {
     avg: number
   }
 
-  output_tps?: {
-    p5: number | null
-    p10: number | null
-    p50: number | null
-    avg: number | null
-    sample_count: number
-  } | null
+  output_tps?: OpsOutputTPS | null
+  post_first_frame_tps?: OpsOutputTPS | null
 
   duration: OpsPercentiles
   ttft: OpsPercentiles
+}
+
+export interface OpsOutputTPS {
+  p5: number | null
+  p10: number | null
+  p50: number | null
+  avg: number | null
+  sample_count: number
 }
 
 export interface OpsPercentiles {

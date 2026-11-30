@@ -686,6 +686,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 
 	resultWithUsage := func() *OpenAIForwardResult {
+		diagnostics := responseModelObserver.diagnostics
+		if hasResponsesClientToolMapping(clientToolMapping) {
+			diagnostics.FirstAnswerMs = nil
+		}
 		imageCount := imageCounter.Count()
 		result := &OpenAIForwardResult{
 			RequestID:                     responseID,
@@ -694,6 +698,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			UpstreamModel:                 mappedModel,
 			UpstreamResponseModel:         responseModelObserver.Model(),
 			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
+			ResponseDiagnostics:           diagnostics,
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(body)),
 			ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(body, mappedModel, originalModel), body, mappedModel),
@@ -793,7 +798,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			upstreamMessage = normalized
 		}
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
-		responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
+		responseModelObserver.observeOpenAIStream(upstreamMessage, eventType, turnStart)
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
 		}

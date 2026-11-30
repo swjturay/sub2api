@@ -264,6 +264,20 @@
               <span class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[durationSeverity(row.duration_ms ?? 0)]">{{ formatDuration(row.duration_ms) }}</span>
               <span class="text-gray-400 dark:text-gray-500" :title="t('usage.outputTpsHint')">{{ t('usage.outputTps') }}</span>
               <span data-testid="output-tps" class="font-medium tabular-nums text-gray-700 dark:text-gray-300">{{ formatUsageOutputRate(row) }}</span>
+              <template v-if="row.first_frame_ms != null">
+                <span class="text-gray-400 dark:text-gray-500">{{ t('usage.latencyFirstFrame') }}</span>
+                <span class="font-medium tabular-nums">{{ formatDuration(row.first_frame_ms) }}</span>
+                <span class="text-gray-400 dark:text-gray-500" :title="t('usage.postFirstFrameTpsHint')">{{ t('usage.postFirstFrameTps') }}</span>
+                <span data-testid="post-first-frame-tps" class="font-medium tabular-nums">{{ formatUsagePostFirstFrameRate(row) }}</span>
+              </template>
+              <template v-if="row.first_answer_ms != null">
+                <span class="text-gray-400 dark:text-gray-500">{{ t('usage.latencyFirstAnswer') }}</span>
+                <span class="font-medium tabular-nums">{{ formatDuration(row.first_answer_ms) }}</span>
+              </template>
+              <template v-if="row.reasoning_tokens != null">
+                <span class="text-gray-400 dark:text-gray-500">{{ t('usage.observedReasoningTokens') }}</span>
+                <span class="font-medium tabular-nums">{{ row.reasoning_tokens.toLocaleString() }}</span>
+              </template>
             </div>
           </div>
         </template>
@@ -595,6 +609,7 @@ import {
   durationSeverity,
   firstTokenSeverity,
   formatUsageOutputRate,
+  formatUsagePostFirstFrameRate,
 } from '@/utils/latencyHealth'
 import {
   BILLING_MODE_TOKEN,

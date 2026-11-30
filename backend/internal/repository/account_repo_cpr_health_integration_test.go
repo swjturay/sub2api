@@ -76,3 +76,31 @@ func TestCPRQuarantineCASAndScheduling(t *testing.T) {
 		})
 	}
 }
+
+func TestCPRQuotaSnapshotRejectsStaleObservations(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	account := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "CPR quota snapshot", Platform: service.PlatformOpenAI, Type: service.AccountTypeCPR,
+		Credentials: map[string]any{"base_url": "http://cpr:8080", "cpr_account_id": "acct-old", "admin_api_key": "admin"},
+	})
+	observed, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	const observedAt = "2026-11-30T01:00:00.001Z"
+	require.NoError(t, repo.UpdateCPRQuotaSnapshot(ctx, observed, map[string]any{
+		"codex_usage_updated_at":          observedAt,
+		service.CPRQuotaSourceAgeExtraKey: "3 minutes ago",
+	}))
+	require.Error(t, repo.UpdateCPRQuotaSnapshot(ctx, observed, map[string]any{
+		"codex_usage_updated_at": "2026-11-30T01:00:00.002Z",
+	}))
+
+	bound, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, observedAt, bound.GetExtraString("codex_usage_updated_at"))
+	require.Equal(t, "3 minutes ago", bound.GetExtraString(service.CPRQuotaSourceAgeExtraKey))
+	_, err = tx.ExecContext(ctx, `UPDATE accounts SET credentials = jsonb_set(credentials, '{cpr_account_id}', '"acct-new"') WHERE id = $1`, account.ID)
+	require.NoError(t, err)
+	require.Error(t, repo.UpdateCPRQuotaSnapshot(ctx, bound, map[string]any{service.CPRQuotaSourceAgeExtraKey: "old binding"}))
+}

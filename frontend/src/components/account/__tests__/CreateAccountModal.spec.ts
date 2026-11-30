@@ -16,6 +16,7 @@ const {
   importCodexSessionMock,
   createOpenAICodexPATMock,
   authIsSimpleMode,
+  discoverCPRMock,
 } = vi.hoisted(() => ({
   createAccountMock: vi.fn(),
   probeUpstreamBillingMock: vi.fn(),
@@ -25,6 +26,7 @@ const {
   importCodexSessionMock: vi.fn(),
   createOpenAICodexPATMock: vi.fn(),
   authIsSimpleMode: { value: true },
+  discoverCPRMock: vi.fn(),
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -66,6 +68,7 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn().mockResolvedValue([]),
+  discoverCPR: discoverCPRMock,
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -416,6 +419,30 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
     expect(createAccountMock).toHaveBeenCalledTimes(1)
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_image_size_tiers).toEqual(['4K'])
+  })
+
+  it('persists image size restrictions on CPR account creation', async () => {
+    discoverCPRMock.mockResolvedValueOnce([{ id: 'acct_1', name: 'CPR One', status: 'normal', enabled: true }])
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'CPR')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('CPR One')
+    const connection = wrapper.get('[data-testid="cpr-connection"]')
+    await connection.get('input[type="text"]').setValue('http://cpr.example.test:18081')
+    await connection.get('input[type="password"]').setValue('test-cpr-admin-key')
+    await connection.get('button').trigger('click')
+    await flushPromises()
+    await connection.get('select').setValue('acct_1')
+    await wrapper.get('[data-testid="openai-image-size-tier-4K"]').setValue(false)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'cpr',
+      extra: { openai_image_size_tiers: ['1K', '2K'] },
+    }))
+    wrapper.unmount()
   })
 
   it('persists upstream model metadata after creating an account from preview', async () => {

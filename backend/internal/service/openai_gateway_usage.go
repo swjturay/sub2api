@@ -471,6 +471,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	usageLog.OpenAIWSMode = result.OpenAIWSMode
 	usageLog.DurationMs = &durationMs
 	usageLog.FirstTokenMs = result.FirstTokenMs
+	usageLog.FirstFrameMs = result.ResponseDiagnostics.FirstFrameMs
+	usageLog.FirstAnswerMs = result.ResponseDiagnostics.FirstAnswerMs
+	usageLog.ReasoningTokens = result.ResponseDiagnostics.ReasoningTokens
+	if usageLog.FirstAnswerMs != nil && observedResponseSafetyBuffering(result) {
+		usageLog.FirstAnswerMs = nil
+	}
 	usageLog.CreatedAt = usageStatisticalAt(input.StatisticalAt)
 	// 设置渠道信息
 	usageLog.ChannelID = optionalInt64Ptr(input.ChannelID)
@@ -1212,4 +1218,13 @@ func cloneImageSizeBreakdown(input map[string]int) map[string]int {
 		output[key] = value
 	}
 	return output
+}
+
+func observedResponseSafetyBuffering(result *OpenAIForwardResult) bool {
+	if observation := result.CodexObservation; observation != nil && observation.Safety != nil {
+		return observation.Safety.EnabledPresent || observation.Safety.FasterModelPresent
+	}
+	return !result.OpenAIWSMode &&
+		(codexHeaderPresent(result.UpstreamHeaders, openAICodexSafetyBufferingEnabledHeader) ||
+			codexHeaderPresent(result.UpstreamHeaders, openAICodexSafetyBufferingFasterModelHeader))
 }

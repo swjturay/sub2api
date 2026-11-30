@@ -551,7 +551,7 @@ func (s *OpenAIGatewayService) observeOpenAIRawSSELine(
 	}
 	payload := []byte(data)
 	effective := effectiveOpenAISSEEventType(payload, eventType)
-	observer.ObserveOpenAI(payload, effective)
+	observer.observeOpenAIStream(payload, effective, startTime)
 	if out.responseID == "" {
 		out.responseID = extractOpenAIResponseIDFromJSONBytes(payload)
 	}
@@ -613,6 +613,7 @@ func (s *OpenAIGatewayService) openAIRawRelayResult(c *gin.Context, resp *http.R
 		UpstreamModel:                 upstreamModel,
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+		ResponseDiagnostics:           observedOpenAIResponseDiagnostics(c),
 		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
 		ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(plainBody)),
 		ReasoningEffort:               extractOpenAIReasoningEffortFromBody(plainBody, sentModel),

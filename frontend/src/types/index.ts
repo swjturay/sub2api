@@ -1513,6 +1513,8 @@ export interface GrokBillingSummary {
 }
 
 export interface AccountUsageInfo {
+  cpr_query_attempted_at?: string
+  cpr_quota_source_age?: string
   source?: 'passive' | 'active'
   updated_at: string | null
   five_hour: UsageProgress | null
@@ -1871,6 +1873,9 @@ export interface UsageLog {
   native_compaction_v2: boolean
   duration_ms: number | null
   first_token_ms: number | null
+  first_frame_ms?: number
+  first_answer_ms?: number
+  reasoning_tokens?: number
 
   // 图片生成字段
   image_count: number

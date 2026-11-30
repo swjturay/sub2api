@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +108,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			log.CacheCreation30mTokens,
 			log.CacheCreation12hTokens,
 			createdAt,
+			nil, nil, nil, // response diagnostics
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -204,6 +207,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			log.CacheCreation30mTokens,
 			log.CacheCreation12hTokens,
 			createdAt,
+			nil, nil, nil, // response diagnostics
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -284,8 +288,8 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-4])
-	require.Equal(t, true, prepared.args[len(prepared.args)-4])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[usageLogInsertTestColumnIndex("native_compaction_v2")])
+	require.Equal(t, true, prepared.args[usageLogInsertTestColumnIndex("native_compaction_v2")])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[30])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
@@ -970,6 +974,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,     // cache_creation_30m_tokens
 			0,     // cache_creation_12h_tokens
 			now,
+			sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{},
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 2, log.ImageCount)
@@ -1053,8 +1058,12 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
+			sql.NullInt64{Int64: 25, Valid: true}, sql.NullInt64{Int64: 47, Valid: true}, sql.NullInt64{Valid: true},
 		}})
 		require.NoError(t, err)
+		require.Equal(t, 25, *log.FirstFrameMs)
+		require.Equal(t, 47, *log.FirstAnswerMs)
+		require.Equal(t, 0, *log.ReasoningTokens)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "priority", *log.ServiceTier)
 		require.Equal(t, service.RequestTypeWSV2, log.RequestType)
@@ -1119,6 +1128,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
+			sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{},
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1186,6 +1196,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
+			sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{},
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1237,4 +1248,9 @@ func TestUsageLogRepositoryGetEndpointStatsAccountFilterKeepsActualCost(t *testi
 	require.Equal(t, 2.4, results[0].ActualCost)
 	require.Equal(t, 0.9, results[0].AccountCost)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The select list starts with id, which is absent from the insert arguments.
+func usageLogInsertTestColumnIndex(column string) int {
+	return slices.Index(strings.Split(usageLogSelectColumns, ", "), column) - 1
 }

@@ -69,6 +69,11 @@ func TestOpsOutputTPSDistribution(t *testing.T) {
 	insert(end, &group.ID, 9999, &positive, service.RequestTypeSync, 0, 0, "token")
 	insert(start, &otherGroup.ID, 9999, &positive, service.RequestTypeSync, 0, 0, "token")
 	insert(start, nil, 50, &positive, service.RequestTypeSync, 0, 0, "token")
+	// Two valid samples, one missing frame time, and one empty post-frame interval.
+	_, err := integrationDB.ExecContext(ctx, `UPDATE usage_logs
+		SET first_frame_ms = CASE output_tokens WHEN 20 THEN 1000 WHEN 100 THEN 500 WHEN 500 THEN 500 END
+		WHERE user_id = $1 AND group_id = $2`, user.ID, group.ID)
+	require.NoError(t, err)
 	repo := NewOpsRepository(integrationDB).(*opsRepository)
 	filter := &service.OpsDashboardFilter{StartTime: start, EndTime: end, Platform: " OpenAI ", GroupID: &group.ID}
 	assertStats := func(stats *service.OpsOutputTPS) {
@@ -90,6 +95,8 @@ func TestOpsOutputTPSDistribution(t *testing.T) {
 		overview, err := repo.GetDashboardOverview(ctx, filter)
 		require.NoError(t, err)
 		assertStats(overview.OutputTPS)
+		require.EqualValues(t, 2, overview.PostFirstFrameTPS.SampleCount)
+		require.InDelta(t, 110.0, *overview.PostFirstFrameTPS.P50, 1e-9)
 	}
 	require.NoError(t, repo.UpsertHourlyMetrics(ctx, start.Truncate(time.Hour), end))
 	for _, mode := range []service.OpsQueryMode{service.OpsQueryModePreagg, service.OpsQueryModeAuto} {
@@ -97,14 +104,16 @@ func TestOpsOutputTPSDistribution(t *testing.T) {
 		overview, err := repo.GetDashboardOverview(ctx, filter)
 		require.NoError(t, err)
 		assertStats(overview.OutputTPS)
+		require.EqualValues(t, 2, overview.PostFirstFrameTPS.SampleCount)
+		require.InDelta(t, 110.0, *overview.PostFirstFrameTPS.P50, 1e-9)
 	}
 	filter.Platform = service.PlatformAnthropic
-	empty, err := repo.queryOutputTPS(ctx, filter)
+	empty, _, err := repo.queryOutputTPS(ctx, filter)
 	require.NoError(t, err)
 	require.Equal(t, &service.OpsOutputTPS{}, empty)
 	// Ungrouped logs use the account platform; group platform takes precedence.
 	filter.GroupID = nil
-	fallback, err := repo.queryOutputTPS(ctx, filter)
+	fallback, _, err := repo.queryOutputTPS(ctx, filter)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, fallback.SampleCount)
 	require.Equal(t, 50.0, *fallback.P50)
@@ -118,7 +127,7 @@ func TestOpsOutputTPSQueryDeadline(t *testing.T) {
 	defer cancel()
 	repo := NewOpsRepository(integrationDB).(*opsRepository)
 	now := time.Now().UTC()
-	stats, err := repo.queryOutputTPS(ctx, &service.OpsDashboardFilter{StartTime: now.Add(-time.Hour), EndTime: now})
+	stats, _, err := repo.queryOutputTPS(ctx, &service.OpsDashboardFilter{StartTime: now.Add(-time.Hour), EndTime: now})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, stats)
 }

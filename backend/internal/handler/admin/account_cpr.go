@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -77,4 +78,54 @@ func (h *AccountHandler) DiscoverCPR(c *gin.Context) {
 		return
 	}
 	response.Success(c, accounts)
+}
+
+func (h *AccountHandler) RefreshCPRQuota(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	usage, err := h.accountUsageService.RefreshCPRQuota(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, usage)
+}
+
+func (h *AccountHandler) QueryCPRResetCredits(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	credits, err := h.accountUsageService.QueryCPRResetCredits(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, credits)
+}
+
+func (h *AccountHandler) ConsumeCPRResetCredit(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	var req struct {
+		RequestID string `json:"request_id" binding:"required"`
+		Binding   string `json:"binding" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid CPR reset request")
+		return
+	}
+	result, err := h.accountUsageService.ConsumeCPRResetCredit(c.Request.Context(), id, req.Binding, req.RequestID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
 }

@@ -25,19 +25,23 @@ func TestUsageLog_SessionIDPersistence(t *testing.T) {
 	account := mustCreateAccount(t, client, &service.Account{Name: "acc-session-" + uuid.NewString()})
 
 	sessionID := "sess-" + uuid.NewString()
+	firstFrame, firstAnswer, reasoning := 18, 57, 0
 
 	withSession := &service.UsageLog{
-		UserID:       user.ID,
-		APIKeyID:     apiKey.ID,
-		AccountID:    account.ID,
-		RequestID:    uuid.NewString(),
-		Model:        "claude-3",
-		InputTokens:  10,
-		OutputTokens: 5,
-		TotalCost:    1.0,
-		ActualCost:   1.0,
-		SessionID:    &sessionID,
-		CreatedAt:    time.Now().UTC(),
+		UserID:          user.ID,
+		APIKeyID:        apiKey.ID,
+		AccountID:       account.ID,
+		RequestID:       uuid.NewString(),
+		Model:           "claude-3",
+		InputTokens:     10,
+		OutputTokens:    5,
+		TotalCost:       1.0,
+		ActualCost:      1.0,
+		SessionID:       &sessionID,
+		FirstFrameMs:    &firstFrame,
+		FirstAnswerMs:   &firstAnswer,
+		ReasoningTokens: &reasoning,
+		CreatedAt:       time.Now().UTC(),
 	}
 	_, err := repo.Create(ctx, withSession)
 	require.NoError(t, err)
@@ -63,6 +67,9 @@ func TestUsageLog_SessionIDPersistence(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.SessionID)
 	require.Equal(t, sessionID, *got.SessionID)
+	require.Equal(t, firstFrame, *got.FirstFrameMs)
+	require.Equal(t, firstAnswer, *got.FirstAnswerMs)
+	require.Equal(t, reasoning, *got.ReasoningTokens)
 
 	// Omission: absent session id reads back as nil (NULL), not empty string.
 	gotNone, err := repo.GetByID(ctx, withoutSession.ID)

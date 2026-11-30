@@ -51,6 +51,7 @@ type RelayResult struct {
 }
 
 type RelayTurnResult struct {
+	ResponseDiagnostics   ResponseDiagnostics
 	RequestModel          string
 	ResponseModel         string
 	ResponseModelConflict bool
@@ -108,12 +109,17 @@ type RelayTraceEvent struct {
 }
 
 type relayState struct {
-	usage                   Usage
-	turnUsage               Usage
-	turnWroteDownstream     atomic.Bool
-	requestModelMu          sync.RWMutex
-	requestModel            string
-	pendingTurnStart        atomic.Pointer[time.Time]
+	usage               Usage
+	turnUsage           Usage
+	turnWroteDownstream atomic.Bool
+	requestModelMu      sync.RWMutex
+	requestModel        string
+	pendingTurnStart    atomic.Pointer[time.Time]
+	// Pending frame observations are owned by the upstream reader.
+	pendingDiagnostics struct {
+		turn  *time.Time
+		value ResponseDiagnostics
+	}
 	lastResponseID          string
 	lastResponseModel       string
 	lastResponseServiceTier string
@@ -145,9 +151,11 @@ type observedUpstreamEvent struct {
 	responseServiceTier string
 	duration            time.Duration
 	firstToken          *int
+	diagnostics         ResponseDiagnostics
 }
 
 type relayTurnTiming struct {
+	diagnostics           ResponseDiagnostics
 	startAt               time.Time
 	firstTokenMs          *int
 	firstResponseModel    string
@@ -798,6 +806,16 @@ func observeUpstreamMessage(
 	} else {
 		// delta 等 token 事件不携带 response.id，归属当前活跃 turn。
 		turnTiming = state.activeTurn
+		if turnTiming == nil && isResponseFrame(eventType) {
+			if pending := state.pendingTurnStart.Load(); pending != nil {
+				if state.pendingDiagnostics.turn != pending {
+					state.pendingDiagnostics.turn = pending
+					state.pendingDiagnostics.value = ResponseDiagnostics{}
+				}
+				state.pendingDiagnostics.value.ObserveFrame(message, eventType, *pending, now)
+				state.pendingDiagnostics.value.ObservePayload(message)
+			}
+		}
 	}
 	// 每个 turn 独立记录首 token；连接级 firstTokenMs 只反映整条连接的第一个 token。
 	if turnTiming != nil && turnTiming.firstTokenMs == nil && state.startsFirstToken(eventType, message) {
@@ -805,6 +823,10 @@ func observeUpstreamMessage(
 		if ms >= 0 {
 			turnTiming.firstTokenMs = &ms
 		}
+	}
+	if turnTiming != nil {
+		turnTiming.diagnostics.ObserveFrame(message, eventType, turnTiming.startAt, now)
+		turnTiming.diagnostics.ObservePayload(message)
 	}
 	observeRelayTurnResponseModel(turnTiming, firstRelayResponseModel(message), isTerminalEvent(eventType))
 	if !isTerminalEvent(eventType) {
@@ -882,6 +904,7 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 			observed.startedAt = turnTiming.startAt
 			observed.duration = duration
 			observed.firstToken = openAIWSRelayCloneIntPtr(turnTiming.firstTokenMs)
+			observed.diagnostics = turnTiming.diagnostics
 		}
 	} else {
 		state.consumePendingTurnStartedAt()
@@ -917,6 +940,7 @@ func emitTurnComplete(
 		StartedAt:             observed.startedAt,
 		Duration:              observed.duration,
 		FirstTokenMs:          openAIWSRelayCloneIntPtr(observed.firstToken),
+		ResponseDiagnostics:   observed.diagnostics,
 	})
 }
 
@@ -1001,11 +1025,11 @@ func openAIWSRelayGetOrInitTurnTiming(state *relayState, responseID string, now 
 	}
 	timing, ok := state.turnTimingByID[responseID]
 	if !ok || timing == nil || timing.startAt.IsZero() {
-		startAt := state.consumePendingTurnStartedAt()
+		startAt, diagnostics := state.consumePendingTurnStartedAt()
 		if startAt.IsZero() {
 			startAt = now
 		}
-		timing = &relayTurnTiming{startAt: startAt}
+		timing = &relayTurnTiming{startAt: startAt, diagnostics: diagnostics}
 		state.turnTimingByID[responseID] = timing
 		state.activeTurn = timing
 		return timing
@@ -1021,15 +1045,19 @@ func (s *relayState) setPendingTurnStartedAt(startedAt time.Time) {
 	s.pendingTurnStart.Store(&startedAtCopy)
 }
 
-func (s *relayState) consumePendingTurnStartedAt() time.Time {
+func (s *relayState) consumePendingTurnStartedAt() (startAt time.Time, diagnostics ResponseDiagnostics) {
 	if s == nil {
-		return time.Time{}
+		return
 	}
-	startedAt := s.pendingTurnStart.Swap(nil)
-	if startedAt == nil {
-		return time.Time{}
+	if startedAt := s.pendingTurnStart.Swap(nil); startedAt != nil {
+		startAt = *startedAt
+		if s.pendingDiagnostics.turn == startedAt {
+			diagnostics = s.pendingDiagnostics.value
+		}
 	}
-	return *startedAt
+	s.pendingDiagnostics.turn = nil
+	s.pendingDiagnostics.value = ResponseDiagnostics{}
+	return
 }
 
 func (s *relayState) hasUnfinishedTurn() bool {

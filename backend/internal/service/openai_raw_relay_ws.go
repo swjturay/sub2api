@@ -293,6 +293,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketRawRelay(
 				result.UpstreamHeaders = turnHeaders
 				result.Duration = turn.Duration
 				result.FirstTokenMs = turn.FirstTokenMs
+				result.ResponseDiagnostics = turn.ResponseDiagnostics
 				startedAt := turn.StartedAt
 				if startedAt.IsZero() {
 					// 裸 error 结束的一轮没有 response id，引擎不计时；用放行这一轮时记下的时刻。

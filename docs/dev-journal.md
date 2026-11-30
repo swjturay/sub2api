@@ -1,5 +1,22 @@
 # Development Journal
 
+## Selective KLNO improvements (2026-11-30)
+
+Save OpenAI image size tiers on CPR creation and when bulk editing CPR
+accounts. Bound the translated Anthropic prelude with the existing
+first-output stage and retain account failover before client output.
+
+Show CPR quota age at read time, the last successful read, and the latest
+query attempt and error. Add management-only refresh, reset-credit lookup
+and confirmed redemption. Reuse the redemption UUID after an ambiguous
+response and preserve the CCE credential-health and cooldown rules.
+
+Record OpenAI first-frame latency, first-answer latency, and explicitly
+reported reasoning tokens through nullable usage columns. The usage table
+and Ops dashboard display post-first-frame TPS separately from full-request
+TPS. Keep the existing first-token timer and billing counters.
+
+
 ## CCE production probes use the current public origin (2026-11-28)
 
 The cutover preflight for release 37 found that the packaged engine still probed

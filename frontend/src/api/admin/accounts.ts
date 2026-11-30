@@ -1162,6 +1162,30 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+export async function refreshCPRQuota(id: number): Promise<AccountUsageInfo> {
+  const { data } = await apiClient.post<AccountUsageInfo>(`/admin/accounts/${id}/cpr/quota/refresh`)
+  return data
+}
+
+export interface CPRResetCredits {
+  binding: string
+  available_count: number
+  credits?: { expires_at?: string }[]
+}
+
+export async function queryCPRResetCredits(id: number): Promise<CPRResetCredits> {
+  const { data } = await apiClient.get<CPRResetCredits>(`/admin/accounts/${id}/cpr/reset-credits`)
+  return data
+}
+
+export async function consumeCPRResetCredit(id: number, binding: string, requestID: string): Promise<{ code: string }> {
+  const { data } = await apiClient.post<{ code: string }>(`/admin/accounts/${id}/cpr/reset-quota`, {
+    binding,
+    request_id: requestID
+  })
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,

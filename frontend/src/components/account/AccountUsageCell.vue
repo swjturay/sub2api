@@ -145,6 +145,10 @@
           ? 'admin.accounts.usageWindow.quotaRefreshFailedCached'
           : 'admin.accounts.usageWindow.quotaRefreshFailedUnknown') }}
       </div>
+      <div v-if="account.type === 'cpr' && usageInfo?.cpr_query_attempted_at" class="text-[10px] text-gray-500 dark:text-gray-400">
+        {{ t('admin.accounts.cpr.quotaQueriedAt') }}
+        {{ formatDateTime(usageInfo.cpr_query_attempted_at) }}
+      </div>
       <div v-if="hasOpenAIUsageFallback" class="space-y-1">
         <UsageProgressBar
           v-if="usageInfo?.five_hour"
@@ -167,8 +171,12 @@
           :show-now-when-idle="true"
           color="emerald"
         />
+        <div v-if="account.type === 'cpr' && hasOpenAIQuotaObservation" class="text-[10px] text-gray-500 dark:text-gray-400">
+          {{ t('admin.accounts.cpr.quotaSourceAge') }}
+          {{ usageInfo?.cpr_quota_source_age || t('admin.accounts.usageWindow.quotaObservationUnknown') }}
+        </div>
         <div v-if="hasOpenAIQuotaObservation" class="text-[10px] text-gray-500 dark:text-gray-400">
-          {{ t('admin.accounts.usageWindow.quotaObservedAt') }}
+          {{ t(account.type === 'cpr' ? 'admin.accounts.cpr.quotaReadAt' : 'admin.accounts.usageWindow.quotaObservedAt') }}
           <time v-if="usageInfo?.updated_at" :datetime="usageInfo.updated_at">
             {{ formatDateTime(usageInfo.updated_at) }}
           </time>
@@ -249,6 +257,13 @@
           <OpenAIQuotaResetCell :account="account" @account-updated="handleQuotaResetAccountUpdated" />
         </div>
       </div>
+      <CPRQuotaActions
+        v-if="account.type === 'cpr'"
+        :key="account.id"
+        :account-id="account.id"
+        @refreshed="applyCPRQuotaRefresh"
+        @reset="loadActiveUsage"
+      />
     </template>
 
     <!-- Antigravity OAuth accounts: fetch usage from API -->
@@ -821,6 +836,7 @@ import UsageProgressBar from './UsageProgressBar.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
 import ClaudeResetCreditsCell from './ClaudeResetCreditsCell.vue'
 import OpenAIQuotaResetCell from './OpenAIQuotaResetCell.vue'
+import CPRQuotaActions from './CPRQuotaActions.vue'
 import GrokQuotaProbeCell from './GrokQuotaProbeCell.vue'
 import CNProviderQuotaCell from './CNProviderQuotaCell.vue'
 import CNProviderBalanceCell from './CNProviderBalanceCell.vue'
@@ -1700,6 +1716,12 @@ const attachVisibilityObserver = () => {
     threshold: 0.01
   })
   visibilityObserver.observe(rootRef.value)
+}
+
+const applyCPRQuotaRefresh = (result: AccountUsageInfo) => {
+  usageInfo.value = result
+  error.value = null
+  _usageCache.set(props.account.id, { data: result, ts: Date.now(), refreshKey: usageRefreshKey.value })
 }
 
 const loadActiveUsage = async () => {

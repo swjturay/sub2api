@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	"log/slog"
 	"math/rand"
 	"net/http"
@@ -247,6 +248,7 @@ type OpenAIUsage struct {
 
 // OpenAIForwardResult represents the result of forwarding
 type OpenAIForwardResult struct {
+	ResponseDiagnostics openaiwsv2.ResponseDiagnostics
 	// BillingRequestID identifies one executed CPR attempt/turn across asynchronous recording.
 	BillingRequestID string
 	CodexObservation *CodexObservation

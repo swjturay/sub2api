@@ -430,7 +430,8 @@ func TestObserveUpstreamMessageBareErrorClearsTurnStateAndFinalizesUsageOnce(t *
 	require.Empty(t, state.turnTimingByID)
 	// The error is bound to the active turn id, so settlement must not consume a
 	// later pending start that belongs to the next turn.
-	require.Equal(t, now.Add(-500*time.Millisecond), state.consumePendingTurnStartedAt())
+	startedAt, _ := state.consumePendingTurnStartedAt()
+	require.Equal(t, now.Add(-500*time.Millisecond), startedAt)
 
 	// Re-observing and settling a later terminal without usage must not re-add the prior turn.
 	observeUpstreamMessage(state, []byte(`{"type":"error","error":{"message":"again"}}`), now, func() time.Time { return now }, nil)
@@ -794,4 +795,23 @@ func TestObserveUpstreamMessage_ResponseServiceTierOnlyFromTerminalEvents(t *tes
 		nil,
 	)
 	require.Equal(t, "", second.responseServiceTier)
+}
+
+func TestRelayFirstFrameBeforeResponseIDStaysWithItsTurn(t *testing.T) {
+	state := &relayState{}
+	start := time.Unix(100, 0)
+	state.setPendingTurnStartedAt(start)
+	observe := func(payload string, delay time.Duration) observedUpstreamEvent {
+		return observeUpstreamMessage(state, []byte(payload), start, func() time.Time { return start.Add(delay) }, nil)
+	}
+	observe(`{"type":"codex.rate_limits"}`, 7*time.Millisecond)
+	observe(`{"type":"response.created","response":{"id":"resp_1"}}`, 20*time.Millisecond)
+	completed := observe(`{"type":"response.completed","response":{"id":"resp_1"}}`, 50*time.Millisecond)
+	require.Equal(t, 7, *completed.diagnostics.FirstFrameMs)
+	require.Nil(t, completed.firstToken)
+
+	state.setPendingTurnStartedAt(start.Add(60 * time.Millisecond))
+	observe(`{"type":"response.created","response":{"id":"resp_2"}}`, 80*time.Millisecond)
+	next := observe(`{"type":"response.completed","response":{"id":"resp_2"}}`, 100*time.Millisecond)
+	require.Equal(t, 20, *next.diagnostics.FirstFrameMs)
 }

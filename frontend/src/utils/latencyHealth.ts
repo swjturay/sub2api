@@ -71,10 +71,12 @@ export const LATENCY_BAR_TO_CLASSES: Record<LatencySeverity, string> = {
 }
 
 // 与运维 Token 请求统计一致：使用完整耗时，输出可能包含推理 Token。
-export const formatUsageOutputRate = (row: Pick<UsageLog,
+type UsageOutputRateRow = Pick<UsageLog,
   'output_tokens' | 'duration_ms' | 'image_count' | 'image_output_tokens' | 'billing_mode' | 'request_type'
->): string => {
-  const { output_tokens: outputTokens, duration_ms: durationMs } = row
+>
+
+export const formatUsageOutputRate = (row: UsageOutputRateRow, durationMs = row.duration_ms): string => {
+  const { output_tokens: outputTokens } = row
   if (row.image_count > 0 || row.image_output_tokens > 0 || row.billing_mode === 'image'
     || (row.request_type && !['sync', 'stream', 'ws_v2', 'cyber'].includes(row.request_type))
     || !Number.isFinite(outputTokens) || outputTokens <= 0
@@ -82,4 +84,10 @@ export const formatUsageOutputRate = (row: Pick<UsageLog,
     return '—'
   }
   return `${(outputTokens * 1000 / durationMs).toFixed(1)} tok/s`
+}
+
+export const formatUsagePostFirstFrameRate = (row: UsageOutputRateRow & Pick<UsageLog, 'first_frame_ms'>): string => {
+  const { first_frame_ms: firstFrame, duration_ms: duration } = row
+  if (firstFrame == null || !Number.isFinite(firstFrame) || firstFrame < 0 || duration == null) return '—'
+  return formatUsageOutputRate(row, duration - firstFrame)
 }

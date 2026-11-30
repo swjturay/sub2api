@@ -81,13 +81,13 @@ func TestCPRProxyRefreshDoesNotFreshenOldQuota(t *testing.T) {
 func TestCPRFailedProxyRefreshPreservesObservation(t *testing.T) {
 	account := newCPRTestAccount()
 	account.Extra = map[string]any{CPROutboundProxyExtraKey: "socks5h://old:1080", CPROutboundProxyStatusExtraKey: "proxy", CPROutboundProxyUpdatedAtExtraKey: "2026-09-21T00:00:00Z"}
-	before, err := json.Marshal(account.Extra)
-	require.NoError(t, err)
 	server, _ := startCPRAdminStub(t, http.StatusServiceUnavailable, "{}")
 	account.Credentials["admin_base_url"] = server.URL
 	svc := &AccountUsageService{cprQuotaService: NewCPRQuotaService(cprTestConfig())}
 	svc.refreshCPRCodexSnapshot(context.Background(), account, nil, time.Now())
-	after, err := json.Marshal(account.Extra)
-	require.NoError(t, err)
-	require.JSONEq(t, string(before), string(after))
+	require.Equal(t, "socks5h://old:1080", account.GetExtraString(CPROutboundProxyExtraKey))
+	require.Equal(t, "proxy", account.GetExtraString(CPROutboundProxyStatusExtraKey))
+	require.Equal(t, "2026-09-21T00:00:00Z", account.GetExtraString(CPROutboundProxyUpdatedAtExtraKey))
+	require.Equal(t, "cpr_quota_unavailable", account.GetExtraString(CPRQuotaQueryErrorExtraKey))
+	require.NotEmpty(t, account.GetExtraString(CPRQuotaQueryAttemptExtraKey))
 }

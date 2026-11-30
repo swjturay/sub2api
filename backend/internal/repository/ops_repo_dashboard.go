@@ -53,14 +53,14 @@ func (r *opsRepository) GetDashboardOverview(ctx context.Context, filter *servic
 	// preagg mode: hourly percentiles cannot be averaged into window percentiles.
 	rateCtx, cancelRate := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
 	defer cancelRate()
-	overview.OutputTPS, err = r.queryOutputTPS(rateCtx, filter)
+	overview.OutputTPS, overview.PostFirstFrameTPS, err = r.queryOutputTPS(rateCtx, filter)
 	if err != nil && !isQueryTimeoutErr(err) {
 		return nil, err
 	}
 	return overview, nil
 }
 
-func (r *opsRepository) queryOutputTPS(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsOutputTPS, error) {
+func (r *opsRepository) queryOutputTPS(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsOutputTPS, *service.OpsOutputTPS, error) {
 	join, where, args, _ := buildUsageWhere(filter, filter.StartTime.UTC(), filter.EndTime.UTC(), 1)
 	query := `
 SELECT
@@ -68,9 +68,17 @@ SELECT
  percentile_cont(0.10) WITHIN GROUP (ORDER BY output_tps),
  percentile_cont(0.50) WITHIN GROUP (ORDER BY output_tps),
  AVG(output_tps),
- COUNT(*)
+ COUNT(*),
+ percentile_cont(0.05) WITHIN GROUP (ORDER BY post_frame_tps),
+ percentile_cont(0.10) WITHIN GROUP (ORDER BY post_frame_tps),
+ percentile_cont(0.50) WITHIN GROUP (ORDER BY post_frame_tps),
+ AVG(post_frame_tps),
+ COUNT(post_frame_tps)
 FROM (
- SELECT ul.output_tokens * 1000.0 / NULLIF(ul.duration_ms, 0) AS output_tps
+ SELECT ul.output_tokens * 1000.0 / NULLIF(ul.duration_ms, 0) AS output_tps,
+        CASE WHEN ul.first_frame_ms >= 0 AND ul.first_frame_ms < ul.duration_ms
+             THEN ul.output_tokens * 1000.0 / (ul.duration_ms - ul.first_frame_ms)
+        END AS post_frame_tps
  FROM usage_logs ul
  ` + join + `
  ` + where + `
@@ -80,16 +88,19 @@ FROM (
  ` + fmt.Sprintf("AND ul.request_type IN (%d, %d, %d, %d)",
 		service.RequestTypeSync, service.RequestTypeStream, service.RequestTypeWSV2, service.RequestTypeCyberBlocked) + `
 ) rates`
-	var stats service.OpsOutputTPS
-	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&stats.P5, &stats.P10, &stats.P50, &stats.Avg, &stats.SampleCount); err != nil {
+	var full, postFrame service.OpsOutputTPS
+	if err := r.db.QueryRowContext(ctx, query, args...).Scan(
+		&full.P5, &full.P10, &full.P50, &full.Avg, &full.SampleCount,
+		&postFrame.P5, &postFrame.P10, &postFrame.P50, &postFrame.Avg, &postFrame.SampleCount,
+	); err != nil {
 		// lib/pq reports query cancellation without wrapping the context error.
 		// Preserve deadline vs caller cancellation for the overview's timeout policy.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, nil, ctxErr
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return &stats, nil
+	return &full, &postFrame, nil
 }
 
 func (r *opsRepository) getDashboardOverviewRaw(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsDashboardOverview, error) {

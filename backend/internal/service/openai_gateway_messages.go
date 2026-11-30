@@ -748,6 +748,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		UpstreamModel:                 upstreamModel,
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+		ResponseDiagnostics:           observedOpenAIResponseDiagnostics(c),
 		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
@@ -866,9 +867,10 @@ func (a *openAICompatPriorModelAudit) record(event *apicompat.ResponsesStreamEve
 }
 
 func (a openAICompatPriorModelAudit) apply(observer *upstreamResponseModelObserver) {
-	if !a.enabled || observer == nil {
+	if observer == nil {
 		return
 	}
+	observer.diagnostics.ReasoningTokens = a.observer.diagnostics.ReasoningTokens
 	if a.observer.first != "" {
 		observer.Observe(a.observer.first, false)
 	}
@@ -976,6 +978,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
 					payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
 					outputSlots.Observe([]byte(payload))
+					prior.observer.diagnostics.ObservePayload([]byte(payload))
 					var event apicompat.ResponsesStreamEvent
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
 						s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
@@ -1019,6 +1022,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
 			payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
 			outputSlots.Observe([]byte(payload))
+			prior.observer.diagnostics.ObservePayload([]byte(payload))
 
 			var event apicompat.ResponsesStreamEvent
 			if err := json.Unmarshal([]byte(payload), &event); err != nil {
@@ -1124,6 +1128,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			UpstreamModel:                 upstreamModel,
 			UpstreamResponseModel:         observedUpstreamResponseModel(c),
 			UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+			ResponseDiagnostics:           observedOpenAIResponseDiagnostics(c),
 			UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
 			Stream:                        true,
 			Duration:                      time.Since(startTime),
@@ -1139,16 +1144,25 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	// Until the first content_block_delta the translated prelude is held, so a
 	// failure before any content reaches the client still fails over and the
 	// next attempt starts a fresh message.
-	var held strings.Builder
+	held := newDefaultOpenAIFirstOutputStage()
+	defer func() {
+		if err := held.Close(); err != nil {
+			logger.L().Warn("openai messages stream: failed to clean up staged output", zap.Error(err))
+		}
+	}()
 	emit := func(sse string, release bool) error {
 		if !clientOutputStarted && !release {
-			_, _ = held.WriteString(sse)
-			return nil
+			_, err := held.WriteString(sse)
+			if err != nil {
+				streamNonFailoverErr = err
+			}
+			return err
 		}
 		writeStreamHeaders()
-		if held.Len() > 0 {
-			sse = held.String() + sse
-			held.Reset()
+		if held.Buffered() > 0 {
+			if err := held.CommitTo(c.Writer); err != nil {
+				return err
+			}
 		}
 		if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 			return err
@@ -1159,7 +1173,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	// A failure that does not fail over still shows the client the prelude it
 	// would have seen without holding.
 	releaseHeld := func() {
-		if held.Len() > 0 && !clientDisconnected && emit("", true) == nil {
+		if held.Buffered() > 0 && !clientDisconnected && emit("", true) == nil {
 			c.Writer.Flush()
 		}
 	}
@@ -1185,7 +1199,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 			return false
 		}
-		observer.ObserveOpenAI([]byte(payload), event.Type)
+		observer.observeOpenAIStream([]byte(payload), event.Type, startTime)
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
 		eventType := strings.TrimSpace(event.Type)
@@ -1256,7 +1270,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					MarkResponseCommitted(c)
 				}
 				if !clientDisconnected {
-					if !clientOutputStarted && held.Len() == 0 {
+					if !clientOutputStarted && held.Buffered() == 0 {
 						writeAnthropicError(c, errStatus, errType, errMsg)
 						clientOutputStarted = true
 					} else if emit(buildAnthropicStreamErrorSSE(errType, errMsg), true) == nil {
@@ -1281,6 +1295,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					continue
 				}
 				if err := emit(sse, isTerminalEvent || evt.Type == "content_block_delta"); err != nil {
+					if streamNonFailoverErr != nil {
+						return true
+					}
 					clientDisconnected = true
 					logger.L().Info("openai messages stream: client disconnected, continuing to drain upstream for billing",
 						zap.String("request_id", requestID),

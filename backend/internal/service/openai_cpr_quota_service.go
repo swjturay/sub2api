@@ -67,6 +67,12 @@ const (
 const CPRPlanTypeExtraKey = "cpr_plan_type"
 
 const (
+	CPRQuotaSourceAgeExtraKey    = "cpr_quota_source_age"
+	CPRQuotaQueryAttemptExtraKey = "cpr_quota_query_attempted_at"
+	CPRQuotaQueryErrorExtraKey   = "cpr_quota_query_error"
+)
+
+const (
 	CPROutboundProxyExtraKey          = "cpr_outbound_proxy"
 	CPROutboundProxyStatusExtraKey    = "cpr_outbound_proxy_status"
 	CPROutboundProxyUpdatedAtExtraKey = "cpr_outbound_proxy_updated_at"
@@ -87,6 +93,7 @@ type CPRAccountState struct {
 	// LimitIDs 是 CPR 返回的全部额度窗口的 limitId（含空串），只用于诊断日志。
 	LimitIDs              []string
 	FetchedAt             time.Time
+	QuotaSourceAge        string
 	OutboundProxyEndpoint string
 	OutboundProxyStatus   string
 }
@@ -145,9 +152,10 @@ type cprAccountView struct {
 }
 
 type cprAccountQuota struct {
-	LimitReached     bool             `json:"limitReached"`
-	RateLimitedUntil string           `json:"rateLimitedUntil"`
-	Windows          []cprQuotaWindow `json:"windows"`
+	RefreshedAtDisplay string           `json:"refreshedAtDisplay"`
+	LimitReached       bool             `json:"limitReached"`
+	RateLimitedUntil   string           `json:"rateLimitedUntil"`
+	Windows            []cprQuotaWindow `json:"windows"`
 }
 
 type cprQuotaWindow struct {
@@ -234,14 +242,15 @@ func buildCPRAccountState(view *cprAccountView, now time.Time) *CPRAccountState 
 		return nil
 	}
 	state := &CPRAccountState{
-		AccountID:    strings.TrimSpace(view.ID),
-		Status:       strings.TrimSpace(view.Status),
-		PlanType:     strings.TrimSpace(view.PlanType),
-		Email:        strings.TrimSpace(view.Email),
-		ErrorReason:  strings.TrimSpace(view.ErrorReason),
-		Enabled:      view.Enabled,
-		LimitReached: view.Quota.LimitReached,
-		FetchedAt:    now,
+		AccountID:      strings.TrimSpace(view.ID),
+		Status:         strings.TrimSpace(view.Status),
+		PlanType:       strings.TrimSpace(view.PlanType),
+		Email:          strings.TrimSpace(view.Email),
+		ErrorReason:    strings.TrimSpace(view.ErrorReason),
+		Enabled:        view.Enabled,
+		LimitReached:   view.Quota.LimitReached,
+		FetchedAt:      now,
+		QuotaSourceAge: truncateString(strings.TrimSpace(view.Quota.RefreshedAtDisplay), 120),
 	}
 	state.OutboundProxyEndpoint, state.OutboundProxyStatus = parseCPROutboundProxy(view.OutboundProxyEndpoint)
 	if until := parseCPRDisplayTime(view.Quota.RateLimitedUntil); until != nil {
@@ -356,32 +365,65 @@ func (s *AccountUsageService) refreshCPRCodexSnapshot(ctx context.Context, accou
 		setCPRQuotaRefreshError(usage, ErrCPRNotConfigured)
 		return
 	}
+	attemptedAt := time.Now()
 	state, err := s.cprQuotaService.FetchAccountState(ctx, account)
-	if err != nil {
-		slog.Warn("cpr_account_state_query_failed", "account_id", account.ID, "error", err)
+	s.applyCPRQuotaAttempt(ctx, account, state, usage, attemptedAt, now, err)
+}
+
+func (s *AccountUsageService) applyCPRQuotaAttempt(ctx context.Context, account *Account, state *CPRAccountState, usage *UsageInfo, attemptedAt, now time.Time, err error) {
+	if usage == nil {
+		usage = &UsageInfo{}
+	}
+	usage.CPRQueryAttemptedAt = &attemptedAt
+	switch {
+	case err != nil:
+		slog.Warn("cpr_account_state_query_failed", "account_id", account.ID)
 		setCPRQuotaRefreshError(usage, err)
-		return
-	}
-	if state != nil && state.RateLimit == nil && len(state.LimitIDs) > 0 {
-		warnCPRQuotaNoUsableWindow(account.ID, state.LimitIDs)
-	}
-	updates := buildCPRCodexExtraUpdates(account, state)
-	if len(updates) > 0 {
-		mergeAccountExtra(account, updates)
-		s.persistOpenAICodexProbeSnapshot(account.ID, updates)
-	}
-	if state == nil || state.RateLimit == nil {
-		if usage != nil {
-			usage.ErrorCode = "cpr_quota_unknown"
-			usage.Error = "CPR did not provide a usable quota window."
+	case state == nil || state.RateLimit == nil:
+		if state != nil && len(state.LimitIDs) > 0 {
+			warnCPRQuotaNoUsableWindow(account.ID, state.LimitIDs)
 		}
+		usage.ErrorCode = "cpr_quota_unknown"
+		usage.Error = cprQuotaQueryMessage(usage.ErrorCode)
+	default:
+		usage.Error, usage.ErrorCode = "", ""
+	}
+
+	updates := buildCPRCodexExtraUpdates(account, state)
+	if updates == nil {
+		updates = make(map[string]any, 2)
+	}
+	updates[CPRQuotaQueryAttemptExtraKey] = attemptedAt.UTC().Format(time.RFC3339Nano)
+	updates[CPRQuotaQueryErrorExtraKey] = usage.ErrorCode
+	if err := s.persistCPRQuotaSnapshot(ctx, account, updates); err != nil {
+		if usage.ErrorCode == "" {
+			usage.ErrorCode = "cpr_quota_unavailable"
+			usage.Error = "Unable to save the CPR quota snapshot. Check the account and retry."
+		}
+		slog.Warn("cpr_quota_snapshot_save_failed", "account_id", account.ID)
 		return
 	}
-	if usage != nil {
-		usage.Error, usage.ErrorCode = "", ""
+	mergeAccountExtra(account, updates)
+
+	if usage.ErrorCode == "" {
 		usage.UpdatedAt = &state.FetchedAt
+		usage.CPRQuotaSourceAge = state.QuotaSourceAge
 		applyExtraToUsage(usage, account.Extra, now)
 	}
+}
+
+type cprQuotaSnapshotWriter interface {
+	UpdateCPRQuotaSnapshot(context.Context, *Account, map[string]any) error
+}
+
+func (s *AccountUsageService) persistCPRQuotaSnapshot(ctx context.Context, account *Account, updates map[string]any) error {
+	if s.accountRepo == nil {
+		return nil
+	}
+	if writer, ok := s.accountRepo.(cprQuotaSnapshotWriter); ok {
+		return writer.UpdateCPRQuotaSnapshot(ctx, account, updates)
+	}
+	return s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 }
 
 // Admin transport errors can contain private endpoints or response bodies. Only
@@ -390,18 +432,33 @@ func setCPRQuotaRefreshError(usage *UsageInfo, err error) {
 	if usage == nil {
 		return
 	}
-	usage.ErrorCode = "cpr_quota_unavailable"
-	usage.Error = "CPR quota refresh failed; check the management connection and retry."
 	switch {
 	case errors.Is(err, ErrCPRNotConfigured):
 		usage.ErrorCode = "cpr_not_configured"
-		usage.Error = "CPR quota is unavailable: configure the admin URL, admin API key and bound account ID."
 	case errors.Is(err, ErrCPRAdminKeyInvalid):
 		usage.ErrorCode = "cpr_admin_key_invalid"
-		usage.Error = "CPR rejected the management API key."
 	case errors.Is(err, ErrCPRAccountMissing):
 		usage.ErrorCode = "cpr_account_missing"
-		usage.Error = "The bound CPR account was not found."
+	default:
+		usage.ErrorCode = "cpr_quota_unavailable"
+	}
+	usage.Error = cprQuotaQueryMessage(usage.ErrorCode)
+}
+
+func cprQuotaQueryMessage(code string) string {
+	switch code {
+	case "cpr_not_configured":
+		return "CPR quota is unavailable: configure the admin URL, admin API key and bound account ID."
+	case "cpr_admin_key_invalid":
+		return "CPR rejected the management API key."
+	case "cpr_account_missing":
+		return "The bound CPR account was not found."
+	case "cpr_quota_unknown":
+		return "CPR did not provide a usable quota window."
+	case "cpr_quota_unavailable":
+		return "CPR quota refresh failed; check the management connection and retry."
+	default:
+		return ""
 	}
 }
 
@@ -413,6 +470,14 @@ func buildCPRCodexExtraUpdates(account *Account, state *CPRAccountState) map[str
 		return nil
 	}
 	updates := buildCodexWindowExtraUpdates(state.RateLimit, state.FetchedAt)
+	if len(updates) > 0 {
+		// Preserve precision so overlapping reads within one second cannot match
+		// a snapshot that another refresh already replaced.
+		updates["codex_usage_updated_at"] = state.FetchedAt.UTC().Format(time.RFC3339Nano)
+		if state.QuotaSourceAge != "" || (account != nil && account.GetExtraString(CPRQuotaSourceAgeExtraKey) != "") {
+			updates[CPRQuotaSourceAgeExtraKey] = state.QuotaSourceAge
+		}
+	}
 	// 订阅档位：cpr 凭据里没有 plan_type（那是 OAuth 登录态的产物），只能从 CPR
 	// admin 的账号详情拿。开了「订阅优先」的分组靠 IsOpenAIChatGPTSubscription()
 	// 分梯队，没有它 cpr 永远被降到第二梯队，与同一份 ChatGPT 订阅的 oauth 账号
