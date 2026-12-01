@@ -42,6 +42,14 @@ const cprOverloadFrame = "event: response.failed\r\n" +
 const cprCreatedFrame = "event: response.created\n" +
 	`data: {"type":"response.created","response":{"id":"resp_a","output":[]}}` + "\n\n"
 
+const cprMetadataPrelude = "event: codex.rate_limits\n" +
+	`data: {"type":"codex.rate_limits"}` + "\n\n" +
+	"event: codex.response.metadata\n" +
+	`data: {"type":"codex.response.metadata"}` + "\n\n" +
+	cprCreatedFrame +
+	"event: response.metadata\n" +
+	`data: {"type":"response.metadata","response_id":"resp_a","metadata":{}}` + "\n\n"
+
 const cprDeltaFrame = "event: response.output_text.delta\n" +
 	`data: {"type":"response.output_text.delta","delta":"visible"}` + "\n\n"
 
@@ -103,6 +111,9 @@ func TestCPRResponsesStreamOverloadFailover(t *testing.T) {
 	}{
 		{"v1 success", "/v1/responses", cprCreatedFrame + cprOverloadFrame, openAIPassthroughKeepaliveSuccessSSE, false, false, []int64{1, 2}, 2, openAIPassthroughKeepaliveSuccessSSE},
 		{"root success", "/responses", cprCreatedFrame + cprOverloadFrame, openAIPassthroughKeepaliveSuccessSSE, false, false, []int64{1, 2}, 2, openAIPassthroughKeepaliveSuccessSSE},
+		{"overload after CPR metadata", "/v1/responses", cprMetadataPrelude + cprOverloadFrame, openAIPassthroughKeepaliveSuccessSSE, false, false, []int64{1, 2}, 2, openAIPassthroughKeepaliveSuccessSSE},
+		{"successful stream preserves CPR metadata", "/v1/responses", cprMetadataPrelude + openAIPassthroughKeepaliveSuccessSSE, "", false, false, []int64{1}, 1, cprMetadataPrelude + openAIPassthroughKeepaliveSuccessSSE},
+		{"output after CPR metadata stops failover", "/v1/responses", cprMetadataPrelude + cprDeltaFrame + cprOverloadFrame, "", false, false, []int64{1}, 1, cprMetadataPrelude + cprDeltaFrame + cprOverloadFrame},
 		{"Codex concurrent change", "/backend-api/codex/responses", cprOverloadFrame, openAIPassthroughKeepaliveSuccessSSE, true, false, []int64{1, 2}, 99, openAIPassthroughKeepaliveSuccessSSE},
 		{"backup overload stops", "/v1/responses", cprOverloadFrame, cprOverloadFrame, false, false, []int64{1, 2}, 1, cprOverloadFrame},
 		{"backup fails after output", "/v1/responses", cprOverloadFrame, cprDeltaFrame + cprOverloadFrame, false, false, []int64{1, 2}, 1, cprDeltaFrame + cprOverloadFrame},

@@ -110,8 +110,9 @@ active, with a single authoritative captured result for settlement.
 
 Use the existing failover counts and KLNO raw-relay error classification.
 For non-compaction CPR Responses HTTP/SSE without an explicit continuation ID,
-hold a bounded prefix of comments and empty-output lifecycle events. If a
-known overload error arrives before client-visible output, give the existing
+hold a bounded prefix of comments, empty-output lifecycle events,
+`response.metadata`, `codex.response.metadata`, and `codex.rate_limits`. If a
+known overload error arrives before client-visible model output, give the existing
 scheduler one attempt on another CPR account. Treat the canonical OpenAI
 overload message wrapped as server_error by CPR as this same signal. Commit
 other events immediately. Write session affinity only after the backup stream

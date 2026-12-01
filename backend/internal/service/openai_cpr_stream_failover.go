@@ -82,6 +82,11 @@ func (s *OpenAIGatewayService) stageOpenAIRawRelayPrelude(c *gin.Context, resp *
 				ResponseBody:     bytes.Clone(frame),
 			}
 		}
+		switch event {
+		case "response.metadata", "codex.response.metadata", "codex.rate_limits":
+			// CPR can send these before an overload without emitting model output.
+			continue
+		}
 		if (event != "response.created" && event != "response.in_progress") ||
 			len(gjson.Get(data, "response.output").Array()) > 0 {
 			break

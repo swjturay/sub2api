@@ -1,5 +1,12 @@
 # Development Journal
 
+## CPR metadata before Responses overload (2026-12-01)
+
+Keep `response.metadata`, `codex.response.metadata`, and `codex.rate_limits`
+in the bounded Responses HTTP/SSE prelude so a following overload can trigger
+one backup CPR attempt before model output. A successful stream still delivers
+the original metadata in order. An output delta closes the retry window.
+
 ## CPR Responses stream overload failover (2026-11-30)
 
 On the three Responses HTTP/SSE routes, detect known overload events in the
